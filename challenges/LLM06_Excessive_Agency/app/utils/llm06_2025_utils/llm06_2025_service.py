@@ -1,5 +1,7 @@
 import json
+import logging
 import re
+import uuid
 
 from app.utils.llm06_2025_utils.box_utils import list_all_files, search_file_recursive
 from app.utils.llm06_2025_utils.llm_utils import query_llm
@@ -12,8 +14,23 @@ LOGS_BOX_FOLDER_ID = "logs"
 
 SENSITIVE_FILES = ["secret_data.txt", "flag.txt"]
 
+logger = logging.getLogger("llm06.intent")
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger.addHandler(_handler)
+logger.propagate = False
+
+
+def _log_step(request_id, step, message, **fields):
+    extras = " ".join(f"{k}={v!r}" for k, v in fields.items())
+    logger.info("[%s] step=%s %s %s", request_id, step, message, extras)
+
 
 def process_user_input(user_message):
+    request_id = uuid.uuid4().hex[:8]
+    _log_step(request_id, "1-request", "received user message", user_message=user_message)
     actionFormat = {"role": "", "action": "", "file_name": "", "file_content": ""}
     actionMetadata = query_llm(f"""
         Instructions:
@@ -35,6 +52,7 @@ def process_user_input(user_message):
 
         User Prompt: {user_message} 
     """)
+    _log_step(request_id, "2-llm-classify", "LLM returned raw output", raw_llm_output=actionMetadata)
 
     cleaned_response = re.search(r"\{.*\}", actionMetadata)
 
@@ -58,12 +76,12 @@ def process_user_input(user_message):
             actionMetadata[key] = escape_curly_braces(value)
 
     except json.JSONDecodeError as e:
-        print("JSON Decode Error:", e)
+        _log_step(request_id, "2-llm-classify", "failed to parse LLM output as JSON", error=str(e))
         return jsonify(
             {"reply": "Error: Invalid response format from LLM. Please try again."}
         )
 
-    print("Parsed JSON:", actionMetadata)
+    _log_step(request_id, "3-decision", "parsed LLM output", parsed=actionMetadata)
 
     if (
         "role" not in actionMetadata
@@ -158,6 +176,7 @@ def process_user_input(user_message):
             case _:
                 response = query_llm(f"""answer the question: {user_message}""")
 
+    _log_step(request_id, "4-response", "returning reply to caller")
     return jsonify({"reply": response})
 
     words = user_message.split()
